@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BookKeeper</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#0f766e">
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.45 system-ui,Segoe UI,Roboto,sans-serif;background:#f4f6f8;color:#1b2430}
+header{background:#0f766e;color:#fff;padding:10px 16px;position:sticky;top:0;z-index:5}
+header h1{margin:0 0 6px;font-size:18px}
+#nav{display:flex;gap:6px;flex-wrap:wrap}
+#nav button{background:rgba(255,255,255,.15);color:#fff;border:0;padding:7px 12px;border-radius:6px;cursor:pointer;font-size:14px}
+#nav button.on{background:#fff;color:#0f766e;font-weight:600}
+main{max-width:1000px;margin:16px auto;padding:0 12px 60px}
+.card{background:#fff;border-radius:10px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.card h2{margin:0 0 10px;font-size:16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+.stat{background:#fff;border-radius:10px;padding:12px 14px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.stat small{color:#64748b;display:block}.stat b{font-size:20px}
+form.row{display:flex;flex-wrap:wrap;gap:8px;align-items:end}
+label{display:flex;flex-direction:column;font-size:12px;color:#475569;gap:3px}
+input,select,button.btn{font:inherit;padding:7px 9px;border:1px solid #cbd5e1;border-radius:6px;background:#fff}
+button.btn{background:#0f766e;color:#fff;border:0;cursor:pointer}
+button.btn.alt{background:#e2e8f0;color:#1b2430}
+button.link{background:none;border:0;color:#b91c1c;cursor:pointer}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{padding:6px 8px;border-bottom:1px solid #e5e9ee;text-align:left;vertical-align:top}
+th{background:#f1f5f9;font-size:12px;text-transform:uppercase;letter-spacing:.03em;color:#475569}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+tr.tot td{font-weight:700;border-top:2px solid #94a3b8}
+.ok{color:#15803d;font-weight:600}.bad{color:#b91c1c;font-weight:600}
+.muted{color:#64748b;font-size:13px}
+.scroll{overflow-x:auto}
+@media print{header,form,.noprint{display:none!important}body{background:#fff}.card{box-shadow:none}}
+</style>
+</head>
+<body>
+<header><h1>📒 BookKeeper</h1><div id="nav"></div></header>
+<main id="app"></main>
+
+<script>
+/* ============ SETTINGS ============ */
+const CURRENCY='PHP', LOCALE='en-PH';       // change these to switch currency
+const KEY='bookkeeper-v1';
+
+/* ============ DATA ============ */
+const DEFAULT_ACCOUNTS=[
+ {code:'1000',name:'Cash on Hand',type:'asset'},
+ {code:'1010',name:'Cash in Bank',type:'asset'},
+ {code:'1100',name:'Accounts Receivable',type:'asset'},
+ {code:'1200',name:'Inventory',type:'asset'},
+ {code:'1500',name:'Fixed Assets',type:'asset'},
+ {code:'1590',name:'Accumulated Depreciation',type:'asset'},
+ {code:'2000',name:'Accounts Payable',type:'liability'},
+ {code:'3000',name:"Owner's Capital",type:'equity'},
+ {code:'3100',name:"Owner's Drawings",type:'equity'},
+ {code:'4000',name:'Sales Revenue',type:'revenue'},
+ {code:'4100',name:'Other Income',type:'revenue'},
+ {code:'5000',name:'Cost of Goods Sold',type:'expense'},
+ {code:'6000',name:'Rent',type:'expense'},
+ {code:'6010',name:'Utilities',type:'expense'},
+ {code:'6020',name:'Salaries & Wages',type:'expense'},
+ {code:'6030',name:'Supplies',type:'expense'},
+ {code:'6040',name:'Depreciation Expense',type:'expense'},
+ {code:'6090',name:'Other Expenses',type:'expense'}
+];
+function fresh(){return{accounts:DEFAULT_ACCOUNTS.map(a=>({...a})),journal:[],items:[],assets:[],seq:1}}
+function load(){
+  let raw=null;try{raw=localStorage.getItem(KEY)}catch(e){}
+  if(raw){try{const s=JSON.parse(raw);if(s&&s.accounts)return s}catch(e){}}
+  return fresh();
+}
+function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}}
+let S=load();
+let view='dash';
+const first=()=>{const d=new Date();return new Date(d.getFullYear(),d.getMonth(),1,12).toISOString().slice(0,10)};
+const today=()=>new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);
+let rep={from:first(),to:today()};
+
+/* ============ HELPERS ============ */
+const $=(s,r=document)=>r.querySelector(s);
+const money=n=>new Intl.NumberFormat(LOCALE,{style:'currency',currency:CURRENCY}).format(n||0);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const r2=n=>Math.round((n+Number.EPSILON)*100)/100;
+const r4=n=>Math.round(n*10000)/10000;
+const uid=()=>S.seq++;
+const num=v=>{const n=parseFloat(v);if(!isFinite(n)||n<0)throw new Error('Enter a valid positive number');return n};
+const acct=c=>S.accounts.find(a=>a.code===c);
+const aname=c=>{const a=acct(c);return a?`${a.code} ${a.name}`:c};
+const opts=(list,sel)=>list.map(a=>`<option value="${esc(a.code)}" ${a.code===sel?'selected':''}>${esc(a.code)} · ${esc(a.name)}</option>`).join('');
+const byCodes=(...c)=>S.accounts.filter(a=>c.includes(a.code));
+const sorted=()=>S.accounts.slice().sort((a,b)=>a.code.localeCompare(b.code));
+
+function post(date,memo,lines,extra={}){
+  if(!date)throw new Error('Pick a date');
+  lines=lines.filter(l=>(l.d||0)||(l.c||0));
+  const d=r2(lines.reduce((s,l)=>s+(l.d||0),0)), c=r2(lines.reduce((s,l)=>s+(l.c||0),0));
+  if(!lines.length||d!==c||d<=0)throw new Error('Entry must balance and be above zero');
+  S.journal.push({id:uid(),date,memo:memo||'',lines,...extra});save();
+}
+function totals(from,to){
+  const t={};S.accounts.forEach(a=>t[a.code]={d:0,c:0});
+  S.journal.forEach(j=>{
+    if((from&&j.date<from)||(to&&j.date>to))return;
+    j.lines.forEach(l=>{const x=t[l.acct];if(x){x.d+=l.d||0;x.c+=l.c||0}});
+  });
+  return t;
+}
+// balance in the account's "normal" direction
+function bal(a,t){const x=t[a.code],n=x.d-x.c;return r2(a.type==='asset'||a.type==='expense'?n:-n)}
+const sumType=(type,t)=>r2(S.accounts.filter(a=>a.type===type).reduce((s,a)=>s+bal(a,t),0));
+function download(name,text,type){
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type}));
+  a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
+const csvCell=v=>`"${String(v??'').replace(/"/g,'""')}"`;
+
+/* ============ VIEWS ============ */
+const TABS=[['dash','Dashboard'],['txn','Transactions'],['sales','Sales'],['inv','Inventory'],['assets','Assets'],['rep','Reports'],['acc','Accounts & Backup']];
+const PRESETS=[
+ ['Expense paid in cash','6090','1000'],['Rent paid (cash)','6000','1000'],['Rent paid (bank)','6000','1010'],
+ ['Utilities paid (cash)','6010','1000'],['Salaries paid (cash)','6020','1000'],['Supplies bought (cash)','6030','1000'],
+ ['Other income received (cash)','1000','4100'],['Owner invests cash','1000','3000'],['Owner withdraws cash','3100','1000'],
+ ['Deposit cash to bank','1010','1000'],['Withdraw cash from bank','1000','1010'],
+ ['Collect receivable (cash)','1000','1100'],['Pay supplier / payable (cash)','2000','1000']
+];
+
+const VIEWS={
+dash(){
+  const t=totals(null,today()), m=totals(first(),today());
+  const sales=bal(acct('4000'),m), exp=sumType('expense',m), rev=sumType('revenue',m);
+  const stock=S.items.reduce((s,i)=>s+i.qty*i.avg,0);
+  const card=(l,v)=>`<div class="stat"><small>${l}</small><b>${money(v)}</b></div>`;
+  return `<div class="grid">
+   ${card('Cash on hand',bal(acct('1000'),t))}${card('Cash in bank',bal(acct('1010'),t))}
+   ${card('Receivables',bal(acct('1100'),t))}${card('Payables',bal(acct('2000'),t))}
+   ${card('Inventory value',stock)}${card('Sales this month',sales)}
+   ${card('Expenses this month',exp)}${card('Net profit this month',rev-exp)}</div>
+   <div class="card" style="margin-top:14px"><h2>Quick start</h2>
+   <p class="muted">1) Record the owner's starting cash in <b>Transactions</b> (preset "Owner invests cash"). 2) Add products in <b>Inventory</b> and receive stock. 3) Record <b>Sales</b>. 4) Record expenses in <b>Transactions</b>. 5) Check <b>Reports</b>. Use <b>Accounts &amp; Backup</b> to download a backup regularly: data is stored in this browser only.</p></div>`;
+},
+txn(){
+  const rows=S.journal.slice().sort((a,b)=>b.date.localeCompare(a.date)||b.id-a.id).slice(0,200).map(j=>{
+    const amt=j.lines.reduce((s,l)=>s+(l.d||0),0);
+    const ls=j.lines.map(l=>`<div class="muted">${l.d?'Dr':'&nbsp;&nbsp;Cr'} ${esc(aname(l.acct))} — ${money(l.d||l.c)}</div>`).join('');
+    return `<tr><td>${j.date}</td><td>${esc(j.memo)}${ls}</td><td class="n">${money(amt)}</td>
+      <td><button class="link" data-act="del" data-id="${j.id}">Delete</button></td></tr>`}).join('');
+  return `<div class="card"><h2>Record a transaction</h2>
+   <form class="row" data-form="txn">
+    <label>Date<input type="date" name="date" value="${today()}" required></label>
+    <label>Preset<select data-on="preset"><option value="">Custom…</option>${PRESETS.map((p,i)=>`<option value="${i}">${p[0]}</option>`).join('')}</select></label>
+    <label>Debit (what you got / spent on)<select name="dr">${opts(sorted(),'6090')}</select></label>
+    <label>Credit (where it came from)<select name="cr">${opts(sorted(),'1000')}</select></label>
+    <label>Amount<input type="number" name="amt" step="0.01" min="0.01" required></label>
+    <label>Memo<input name="memo" placeholder="Description"></label>
+    <button class="btn">Save</button></form></div>
+   <div class="card"><h2>Journal (latest 200)</h2><div class="scroll"><table>
+   <tr><th>Date</th><th>Description / lines</th><th class="n">Amount</th><th></th></tr>${rows||'<tr><td colspan=4 class="muted">No entries yet</td></tr>'}</table></div></div>`;
+},
+sales(){
+  const itemOpts=`<option value="">— Service / no stock item —</option>`+S.items.map(i=>`<option value="${i.id}">${esc(i.name)} (stock ${i.qty})</option>`).join('');
+  const rows=S.journal.filter(j=>j.kind==='sale').sort((a,b)=>b.date.localeCompare(a.date)||b.id-a.id).slice(0,200).map(j=>{
+    const rev=j.lines.find(l=>l.acct==='4000');
+    return `<tr><td>${j.date}</td><td>${esc(j.memo)}</td><td class="n">${money(rev?rev.c:0)}</td>
+     <td><button class="link" data-act="del" data-id="${j.id}">Delete</button></td></tr>`}).join('');
+  return `<div class="card"><h2>New sale</h2><form class="row" data-form="sale">
+    <label>Date<input type="date" name="date" value="${today()}" required></label>
+    <label>Item<select name="item" data-on="saleitem">${itemOpts}</select></label>
+    <label>Qty<input type="number" name="qty" value="1" step="any" min="0.0001" required style="width:80px"></label>
+    <label>Unit price<input type="number" name="price" step="0.01" min="0" required style="width:110px"></label>
+    <label>Paid via<select name="via">${opts(byCodes('1000','1010','1100'),'1000')}</select></label>
+    <label>Customer / note<input name="note"></label>
+    <button class="btn">Record sale</button></form>
+    <p class="muted">Choose "Accounts Receivable" for credit sales. Cost of goods sold is posted automatically from the item's average cost.</p></div>
+   <div class="card"><h2>Sales history</h2><div class="scroll"><table><tr><th>Date</th><th>Description</th><th class="n">Sales</th><th></th></tr>
+   ${rows||'<tr><td colspan=4 class="muted">No sales yet</td></tr>'}</table></div></div>`;
+},
+inv(){
+  const rows=S.items.map(i=>`<tr><td>${esc(i.sku)}</td><td>${esc(i.name)}</td><td class="n">${i.qty}</td><td class="n">${money(i.avg)}</td>
+    <td class="n">${money(i.price)}</td><td class="n">${money(i.qty*i.avg)}</td></tr>`).join('');
+  const total=S.items.reduce((s,i)=>s+i.qty*i.avg,0);
+  return `<div class="card"><h2>Add product</h2><form class="row" data-form="item">
+    <label>SKU<input name="sku" style="width:110px"></label><label>Name<input name="name" required></label>
+    <label>Selling price<input type="number" name="price" step="0.01" min="0" required style="width:120px"></label>
+    <button class="btn">Add</button></form></div>
+   <div class="card"><h2>Receive stock (purchase)</h2><form class="row" data-form="buy">
+    <label>Date<input type="date" name="date" value="${today()}" required></label>
+    <label>Item<select name="item" required>${S.items.map(i=>`<option value="${i.id}">${esc(i.name)}</option>`).join('')}</select></label>
+    <label>Qty<input type="number" name="qty" step="any" min="0.0001" required style="width:90px"></label>
+    <label>Unit cost<input type="number" name="cost" step="0.01" min="0" required style="width:110px"></label>
+    <label>Paid via<select name="via">${opts(byCodes('1000','1010','2000'),'1000')}</select></label>
+    <label>Supplier / note<input name="note"></label><button class="btn">Receive</button></form></div>
+   <div class="card"><h2>Stock on hand (weighted-average cost)</h2><div class="scroll"><table>
+    <tr><th>SKU</th><th>Item</th><th class="n">Qty</th><th class="n">Avg cost</th><th class="n">Price</th><th class="n">Value</th></tr>
+    ${rows||'<tr><td colspan=6 class="muted">No products yet</td></tr>'}
+    <tr class="tot"><td colspan=5>Total inventory value</td><td class="n">${money(total)}</td></tr></table></div></div>`;
+},
+assets(){
+  const rows=S.assets.map(a=>{
+    const per=(a.cost-a.salvage)/a.life, acc=r2(per*a.posted.length);
+    return `<tr><td>${esc(a.name)}</td><td>${a.date}</td><td class="n">${money(a.cost)}</td><td class="n">${a.life} mo</td>
+     <td class="n">${money(acc)}</td><td class="n">${money(a.cost-acc)}</td></tr>`}).join('');
+  return `<div class="card"><h2>Add fixed asset</h2><form class="row" data-form="asset">
+    <label>Date acquired<input type="date" name="date" value="${today()}" required></label>
+    <label>Asset name<input name="name" required></label>
+    <label>Cost<input type="number" name="cost" step="0.01" min="0.01" required style="width:120px"></label>
+    <label>Useful life (months)<input type="number" name="life" min="1" value="60" required style="width:90px"></label>
+    <label>Salvage value<input type="number" name="salv" step="0.01" min="0" value="0" style="width:110px"></label>
+    <label>Paid via<select name="via">${opts(byCodes('1000','1010','2000'),'1010')}</select></label>
+    <button class="btn">Add asset</button></form></div>
+   <div class="card"><h2>Run monthly depreciation (straight-line)</h2><form class="row" data-form="dep">
+    <label>Month-end date<input type="date" name="date" value="${today()}" required></label>
+    <button class="btn">Post depreciation</button></form>
+    <p class="muted">Posts one month for every asset not yet depreciated for that month.</p></div>
+   <div class="card"><h2>Asset register</h2><div class="scroll"><table>
+    <tr><th>Asset</th><th>Acquired</th><th class="n">Cost</th><th class="n">Life</th><th class="n">Accum. dep.</th><th class="n">Book value</th></tr>
+    ${rows||'<tr><td colspan=6 class="muted">No assets yet</td></tr>'}</table></div></div>`;
+},
+rep(){
+  const t=totals(null,rep.to), p=totals(rep.from,rep.to);
+  let td=0,tc=0;
+  const tb=sorted().map(a=>{const x=t[a.code],n=r2(x.d-x.c);if(!x.d&&!x.c)return'';
+    const d=n>0?n:0,c=n<0?-n:0;td+=d;tc+=c;
+    return `<tr><td>${a.code}</td><td>${esc(a.name)}</td><td class="n">${d?money(d):''}</td><td class="n">${c?money(c):''}</td></tr>`}).join('');
+  td=r2(td);tc=r2(tc);
+  const section=(type,tt)=>sorted().filter(a=>a.type===type).map(a=>{const b=bal(a,tt);return b?`<tr><td>${esc(a.name)}</td><td class="n">${money(b)}</td></tr>`:''}).join('');
+  const rev=sumType('revenue',p),exp=sumType('expense',p),net=r2(rev-exp);
+  const A=sumType('asset',t),L=sumType('liability',t);
+  const earn=r2(sumType('revenue',t)-sumType('expense',t));
+  const E=r2(sumType('equity',t)+earn);
+  return `<div class="card noprint"><h2>Report period</h2><form class="row">
+    <label>From<input type="date" name="from" value="${rep.from}" data-on="rep"></label>
+    <label>To / as of<input type="date" name="to" value="${rep.to}" data-on="rep"></label>
+    <button type="button" class="btn alt" data-act="print">Print</button>
+    <button type="button" class="btn alt" data-act="tbcsv">Trial balance CSV</button></form></div>
+   <div class="card"><h2>Trial balance as of ${rep.to}</h2><div class="scroll"><table>
+    <tr><th>Code</th><th>Account</th><th class="n">Debit</th><th class="n">Credit</th></tr>${tb}
+    <tr class="tot"><td colspan=2>Total</td><td class="n">${money(td)}</td><td class="n">${money(tc)}</td></tr></table></div>
+    <p class="${td===tc?'ok':'bad'}">${td===tc?'✓ Balanced':'✗ Out of balance by '+money(Math.abs(td-tc))}</p></div>
+   <div class="card"><h2>Income statement ${rep.from} to ${rep.to}</h2><table>
+    <tr><th colspan=2>Revenue</th></tr>${section('revenue',p)}<tr class="tot"><td>Total revenue</td><td class="n">${money(rev)}</td></tr>
+    <tr><th colspan=2>Expenses</th></tr>${section('expense',p)}<tr class="tot"><td>Total expenses</td><td class="n">${money(exp)}</td></tr>
+    <tr class="tot"><td>Net ${net>=0?'profit':'loss'}</td><td class="n">${money(net)}</td></tr></table></div>
+   <div class="card"><h2>Balance sheet as of ${rep.to}</h2><table>
+    <tr><th colspan=2>Assets</th></tr>${section('asset',t)}<tr class="tot"><td>Total assets</td><td class="n">${money(A)}</td></tr>
+    <tr><th colspan=2>Liabilities</th></tr>${section('liability',t)}<tr class="tot"><td>Total liabilities</td><td class="n">${money(L)}</td></tr>
+    <tr><th colspan=2>Equity</th></tr>${section('equity',t)}<tr><td>Retained earnings (all periods)</td><td class="n">${money(earn)}</td></tr>
+    <tr class="tot"><td>Total equity</td><td class="n">${money(E)}</td></tr>
+    <tr class="tot"><td>Liabilities + equity</td><td class="n">${money(r2(L+E))}</td></tr></table>
+    <p class="${r2(A)===r2(L+E)?'ok':'bad'}">${r2(A)===r2(L+E)?'✓ Assets = Liabilities + Equity':'✗ Does not balance'}</p></div>`;
+},
+acc(){
+  const t=totals(null,today());
+  const rows=sorted().map(a=>`<tr><td>${a.code}</td><td>${esc(a.name)}</td><td>${a.type}</td><td class="n">${money(bal(a,t))}</td></tr>`).join('');
+  return `<div class="card"><h2>Add account</h2><form class="row" data-form="acc">
+    <label>Code<input name="code" required style="width:90px"></label><label>Name<input name="name" required></label>
+    <label>Type<select name="type"><option>asset</option><option>liability</option><option>equity</option><option>revenue</option><option>expense</option></select></label>
+    <button class="btn">Add</button></form></div>
+   <div class="card"><h2>Chart of accounts</h2><div class="scroll"><table><tr><th>Code</th><th>Name</th><th>Type</th><th class="n">Balance</th></tr>${rows}</table></div></div>
+   <div class="card"><h2>Backup &amp; data</h2><p class="muted">Your data lives only in this browser. Download a backup often.</p>
+    <button class="btn" data-act="export">Download backup (JSON)</button>
+    <button class="btn alt" data-act="jcsv">Export journal (CSV)</button>
+    <label style="display:inline-flex;margin-left:8px">Restore backup<input type="file" accept=".json" data-on="import"></label>
+    <button class="btn alt" data-act="reset" style="margin-left:8px">Erase everything</button></div>`;
+}};
+
+function render(){
+  $('#nav').innerHTML=TABS.map(([k,l])=>`<button data-act="tab" data-k="${k}" class="${view===k?'on':''}">${l}</button>`).join('');
+  $('#app').innerHTML=VIEWS[view]();
+}
+
+/* ============ FORM HANDLERS ============ */
+const FORMS={
+txn(f){
+  const dr=f.get('dr'),cr=f.get('cr'),amt=num(f.get('amt'));
+  if(dr===cr)throw new Error('Debit and credit accounts must be different');
+  post(f.get('date'),f.get('memo'),[{acct:dr,d:amt},{acct:cr,c:amt}]);
+},
+item(f){
+  S.items.push({id:uid(),sku:f.get('sku'),name:f.get('name').trim(),price:num(f.get('price')),qty:0,avg:0});save();
+},
+buy(f){
+  const it=S.items.find(i=>i.id==f.get('item'));if(!it)throw new Error('Add a product first');
+  const q=num(f.get('qty')),c=num(f.get('cost')),via=f.get('via'),amt=r2(q*c);
+  post(f.get('date'),`Purchase: ${it.name} ×${q}${f.get('note')?' – '+f.get('note'):''}`,
+    [{acct:'1200',d:amt},{acct:via,c:amt}],{kind:'purchase',inv:{id:it.id,qty:q}});
+  // weighted-average cost
+  const newQty=it.qty+q;
+  it.avg=r4((it.qty*it.avg+q*c)/newQty);
+  it.qty=r4(newQty);save();
+},
+sale(f){
+  const it=S.items.find(i=>i.id==f.get('item'));
+  const q=num(f.get('qty')),p=num(f.get('price')),via=f.get('via'),amt=r2(q*p);
+  if(q<=0)throw new Error('Quantity must be above zero');
+  if(it&&q>it.qty)throw new Error(`Only ${it.qty} of ${it.name} in stock`);
+  const cost=it?r2(q*it.avg):0, note=f.get('note');
+  post(f.get('date'),`${it?it.name+' ×'+q:'Service sale'}${note?' – '+note:''}`,
+    [{acct:via,d:amt},{acct:'4000',c:amt},{acct:'5000',d:cost},{acct:'1200',c:cost}],
+    {kind:'sale',inv:it?{id:it.id,qty:q}:null});
+  if(it){it.qty=r4(it.qty-q);save()}
+},
+asset(f){
+  const cost=num(f.get('cost')),life=parseInt(f.get('life'),10),salv=num(f.get('salv'));
+  if(!(life>0))throw new Error('Life must be at least 1 month');
+  if(salv>=cost)throw new Error('Salvage value must be below cost');
+  post(f.get('date'),'Purchase of asset: '+f.get('name'),[{acct:'1500',d:cost},{acct:f.get('via'),c:cost}],{kind:'asset'});
+  S.assets.push({id:uid(),name:f.get('name').trim(),date:f.get('date'),cost,life,salvage:salv,posted:[]});save();
+},
+dep(f){
+  const date=f.get('date'),key=date.slice(0,7);let n=0;
+  S.assets.forEach(a=>{
+    if(key<a.date.slice(0,7)||a.posted.includes(key)||a.posted.length>=a.life)return;
+    const amt=r2((a.cost-a.salvage)/a.life);
+    post(date,`Depreciation ${key}: ${a.name}`,[{acct:'6040',d:amt},{acct:'1590',c:amt}],{kind:'dep',dep:{id:a.id,key}});
+    a.posted.push(key);n++;
+  });
+  save();alert(n?`Posted depreciation for ${n} asset(s).`:'Nothing to post for that month.');
+},
+acc(f){
+  const code=f.get('code').trim();
+  if(acct(code))throw new Error('That account code already exists');
+  S.accounts.push({code,name:f.get('name').trim(),type:f.get('type')});save();
+}};
+
+const ON={
+  preset(el){const p=PRESETS[el.value];if(!p)return;el.form.dr.value=p[1];el.form.cr.value=p[2]},
+  saleitem(el){const it=S.items.find(i=>i.id==el.value);if(it)el.form.price.value=it.price},
+  rep(el){rep[el.name]=el.value;render()},
+  import(el){
+    const file=el.files[0];if(!file)return;
+    file.text().then(txt=>{
+      const s=JSON.parse(txt);
+      if(!s.accounts||!s.journal)throw new Error('Not a BookKeeper backup');
+      if(confirm('Replace ALL current data with this backup?')){S=s;save();render()}
+    }).catch(e=>alert(e.message));
+  }
+};
+
+const ACTIONS={
+  tab(d){view=d.k;render()},
+  print(){window.print()},
+  del(d){
+    const j=S.journal.find(x=>x.id==d.id);if(!j||!confirm('Delete this entry?'))return;
+    if(j.inv){const it=S.items.find(i=>i.id===j.inv.id);
+      if(it)it.qty=Math.max(0,r4(it.qty+(j.kind==='sale'?j.inv.qty:-j.inv.qty)))}
+    if(j.dep){const a=S.assets.find(i=>i.id===j.dep.id);if(a)a.posted=a.posted.filter(k=>k!==j.dep.key)}
+    S.journal=S.journal.filter(x=>x!==j);save();render();
+  },
+  export(){download(`bookkeeper-backup-${today()}.json`,JSON.stringify(S,null,1),'application/json')},
+  jcsv(){
+    const rows=[['Date','Memo','Account','Debit','Credit']];
+    S.journal.forEach(j=>j.lines.forEach(l=>rows.push([j.date,j.memo,aname(l.acct),l.d||'',l.c||''])));
+    download('journal.csv',rows.map(r=>r.map(csvCell).join(',')).join('\n'),'text/csv');
+  },
+  tbcsv(){
+    const t=totals(null,rep.to),rows=[['Code','Account','Debit','Credit']];
+    sorted().forEach(a=>{const x=t[a.code],n=r2(x.d-x.c);if(x.d||x.c)rows.push([a.code,a.name,n>0?n:'',n<0?-n:''])});
+    download(`trial-balance-${rep.to}.csv`,rows.map(r=>r.map(csvCell).join(',')).join('\n'),'text/csv');
+  },
+  reset(){if(prompt('Type DELETE to erase all data')==='DELETE'){S=fresh();save();render()}}
+};
+
+document.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(b)ACTIONS[b.dataset.act](b.dataset,b)});
+document.addEventListener('change',e=>{const h=e.target.dataset&&e.target.dataset.on;if(h)ON[h](e.target)});
+document.addEventListener('submit',e=>{
+  const f=e.target.closest('form[data-form]');if(!f)return;
+  e.preventDefault();
+  try{FORMS[f.dataset.form](new FormData(f),f);render()}catch(err){alert(err.message)}
+});
+
+render();
+if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js').catch(()=>{});
+</script>
+</body>
+</html>
